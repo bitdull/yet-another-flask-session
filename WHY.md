@@ -18,6 +18,7 @@ separately would duplicate behaviour, reviews and release automation. We
 consolidated them into one library with optional dependencies, preserving
 explicit backend selection and independent SDK installation. The base package
 depends only on Flask; importing it does not import either backend SDK.
+OpenTelemetry instrumentation is also optional.
 
 ## Opaque, hashed identifiers
 
@@ -67,9 +68,11 @@ cookie.
 
 Backend and serialisation errors are not equivalent to absent sessions.
 Propagate them, and prevent a second save on Flask's error finalisation after
-a failed write/rotation. Losing a concurrent race on a data change returns
-an error rather than silently discarding the intended change. A failed
-logout cannot promise revocation until the backend confirms it.
+a failed write/rotation, including interruptions that inherit directly from
+`BaseException` and may be caught by the application. Losing a concurrent
+race on a data change returns an error rather than silently discarding
+the intended change. A failed logout cannot promise revocation until the
+backend confirms it.
 
 An SDK retry after a lost reply may report a conditional failure even
 though the first operation succeeded. A create rejected by the condition
@@ -102,6 +105,36 @@ backend operation. Expiry decisions use the application clock sampled
 immediately before submitting the storage operation; synchronised clocks
 are required. No indexes, scans, transactions or table creation are needed
 at runtime.
+
+## OpenTelemetry
+
+Instrument the shared session lifecycle rather than the storage SDKs:
+only the lifecycle knows the intent of a load, refresh or rotation. The
+optional `opentelemetry` extra contains the API, not the SDK. The consuming
+application owns provider configuration, exporting and sampling; without
+the API no telemetry is emitted. This keeps the base installation small
+and avoids a second configuration framework. Feature-detect advisory
+histogram boundaries rather than requiring every consumer with an older
+API to upgrade. If optional instrumentation cannot initialise, disable it
+with a sanitised warning rather than prevent the application starting.
+
+Flask's standard instrumentation establishes a request span after the
+session has opened. Without an active trace, load metrics still provide
+visibility without emitting detached root spans. The application may use
+WSGI-level instrumentation to trace the complete request; the session
+library does not establish its own request context.
+
+Count confirmed operations and classify conditional failures separately
+from backend errors. Interrupted operations must not be counted as
+successes, including timeouts that inherit directly from BaseException. A
+rotation is counted only when its replacement record has been confirmed; revocation alone is not a completed rotation.
+No active-session count is maintained, because it would require extra
+storage operations or bookkeeping. Library-defined metrics and attributes
+use the `yet_another_flask_session` namespace to avoid collisions with
+OpenTelemetry semantic conventions. All recorded attributes are bounded
+categories. Suppress automatic exception recording and status descriptions
+so that storage errors cannot expose session data or credentials in the
+library's telemetry.
 
 ## Scope
 

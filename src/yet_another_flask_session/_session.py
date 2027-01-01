@@ -13,6 +13,8 @@ from flask import Flask, Request, Response
 from flask.json.tag import TaggedJSONSerializer
 from flask.sessions import SecureCookieSession, SessionInterface, SessionMixin
 
+from ._telemetry import Backend, session_operation
+
 # secrets.token_urlsafe(32) produces a 43-character URL-safe token.
 _VALID_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -26,6 +28,7 @@ class _ServerSession(SecureCookieSession):
         self._sid = sid
         self._save_failed = False
         self._cleared = False
+        self._regeneration_pending = False
 
     def clear(self) -> None:
         super().clear()
@@ -35,7 +38,8 @@ class _ServerSession(SecureCookieSession):
 class _ServerSessionInterface(SessionInterface, ABC):
     """Keep the Flask-facing lifecycle separate from storage operations."""
 
-    def __init__(self, *, key_prefix: str) -> None:
+    def __init__(self, *, key_prefix: str, backend: Backend) -> None:
+        self._backend = backend
         self._key_prefix = key_prefix
         self._serializer = TaggedJSONSerializer()
 
@@ -46,21 +50,27 @@ class _ServerSessionInterface(SessionInterface, ABC):
 
     def open_session(self, app: Flask, request: Request) -> _ServerSession:
         sid = request.cookies.get(self.get_cookie_name(app))
-        if not sid or not _VALID_ID.fullmatch(sid):
+        if sid is None:
             return _ServerSession()
 
-        data = self._load(self._key(sid))
-        if data is None:
-            # Never adopt a caller-supplied identifier for a new session.
-            return _ServerSession()
+        with session_operation(self._backend, "load") as operation:
+            if not _VALID_ID.fullmatch(sid):
+                operation.outcome = "invalid_identifier"
+                return _ServerSession()
 
-        try:
-            value = self._serializer.loads(data.decode("utf-8"))
-        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-            raise ValueError("Invalid stored session data") from None
-        if not isinstance(value, dict):
-            raise ValueError("Stored session data must be a dictionary")
-        return _ServerSession(value, sid=sid)
+            data = operation.call_backend(self._load, self._key(sid))
+            if data is None:
+                # Never adopt a caller-supplied identifier for a new session.
+                operation.outcome = "not_found"
+                return _ServerSession()
+
+            try:
+                value = self._serializer.loads(data.decode("utf-8"))
+            except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                raise ValueError("Invalid stored session data") from None
+            if not isinstance(value, dict):
+                raise ValueError("Stored session data must be a dictionary")
+            return _ServerSession(value, sid=sid)
 
     def save_session(self, app: Flask, session: SessionMixin | None, response: Response) -> None:
         # Flask may finalise an error response after open_session raised.
@@ -77,7 +87,7 @@ class _ServerSessionInterface(SessionInterface, ABC):
             return
         try:
             self._save(app, session, response)
-        except Exception:
+        except BaseException:
             session._save_failed = True
             raise
 
@@ -93,7 +103,9 @@ class _ServerSessionInterface(SessionInterface, ABC):
         if not session:
             if session.modified:
                 if session._sid is not None:
-                    self._delete(self._key(session._sid))
+                    with session_operation(self._backend, "clear") as operation:
+                        if not operation.call_backend(self._delete, self._key(session._sid)):
+                            operation.outcome = "not_found"
                 response.delete_cookie(
                     name,
                     domain=domain,
@@ -121,23 +133,32 @@ class _ServerSessionInterface(SessionInterface, ABC):
         expires = self.get_expiration_time(app, session)
         sid = session._sid
         if sid is None:
-            data = self._serializer.dumps(dict(session)).encode("utf-8")
-            # A conditional failure may be an SDK retry of a successful
-            # create, not a collision. Never reuse the uncertain identifier.
-            for _ in range(2):
-                sid = secrets.token_urlsafe(32)
-                if self._create(self._key(sid), data, lifetime_seconds):
-                    break
-            else:
-                raise RuntimeError("Could not confirm creation of a new session")
+            with session_operation(self._backend, "create") as operation:
+                data = self._serializer.dumps(dict(session)).encode("utf-8")
+                # A conditional failure may be an SDK retry of a successful
+                # create, not a collision. Never reuse the uncertain identifier.
+                for _ in range(2):
+                    sid = secrets.token_urlsafe(32)
+                    if operation.call_backend(self._create, self._key(sid), data, lifetime_seconds):
+                        break
+                else:
+                    operation.outcome = "unconfirmed"
+                    raise RuntimeError("Could not confirm creation of a new session")
+                operation.rotated = session._regeneration_pending
+                session._regeneration_pending = False
         elif session.modified:
-            data = self._serializer.dumps(dict(session)).encode("utf-8")
-            if not self._update(self._key(sid), data, lifetime_seconds):
-                raise RuntimeError("Session expired or was revoked during the request")
-        elif not self._refresh(self._key(sid), lifetime_seconds):
-            # No data change is being lost. Do not send a stale cookie or
-            # delete a cookie another concurrent response may have issued.
-            return
+            with session_operation(self._backend, "update") as operation:
+                data = self._serializer.dumps(dict(session)).encode("utf-8")
+                if not operation.call_backend(self._update, self._key(sid), data, lifetime_seconds):
+                    operation.outcome = "rejected"
+                    raise RuntimeError("Session expired or was revoked during the request")
+        else:
+            with session_operation(self._backend, "refresh") as operation:
+                if not operation.call_backend(self._refresh, self._key(sid), lifetime_seconds):
+                    # No data change is being lost. Do not send a stale cookie or
+                    # delete a cookie another concurrent response may have issued.
+                    operation.outcome = "rejected"
+                    return
 
         session._sid = sid
         session.new = False
@@ -169,14 +190,17 @@ class _ServerSessionInterface(SessionInterface, ABC):
         if session._sid is None:
             return
         try:
-            if not self._delete(self._key(session._sid)):
-                raise RuntimeError("Could not confirm revocation of the previous session")
-        except Exception:
+            with session_operation(self._backend, "regenerate") as operation:
+                if not operation.call_backend(self._delete, self._key(session._sid)):
+                    operation.outcome = "rejected"
+                    raise RuntimeError("Could not confirm revocation of the previous session")
+        except BaseException:
             # A failed rotation must not subsequently save newly authenticated
             # data under the old identifier during Flask's error handling.
             session._save_failed = True
             raise
         session._sid = None
+        session._regeneration_pending = True
         session.new = True
         session.modified = True
 

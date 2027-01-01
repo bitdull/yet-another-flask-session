@@ -11,7 +11,7 @@ class RedisSessionInterface(_ServerSessionInterface):
     """Store Flask sessions in Redis using a caller-configured synchronous client."""
 
     def __init__(self, client: Redis, *, key_prefix: str = "session:") -> None:
-        super().__init__(key_prefix=key_prefix)
+        super().__init__(key_prefix=key_prefix, backend="redis")
         self._client = client
 
     def _load(self, key: str) -> bytes | None:

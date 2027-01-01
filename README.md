@@ -10,7 +10,7 @@ native session interface and its familiar session API.
 Yet Another Flask Session requires Python 3.12 or later and Flask 3.1.3 or later.
 It is independent of the Flask-Session project.
 
-**Alpha release (`0.1.0a1`):** The library is under active development.
+**Alpha release (`0.1.0a2`):** The library is under active development.
 Its API may change, and it is not yet suitable for production use without
 independent review and validation.
 
@@ -39,6 +39,9 @@ the [quickstart](docs/quickstart.md), [configuration](docs/configuration.md),
   Clearing and repopulating a session rotates its identifier. Conditional
   updates prevent revoked sessions from being recreated by stale writes,
   while concurrent active-session modifications use last-write-wins.
+- **Optional OpenTelemetry.** Install the `opentelemetry` extra to emit
+  session lifecycle spans and metrics through the application's configured
+  providers. See [OpenTelemetry](docs/opentelemetry.md).
 - **Explicit infrastructure.** Your application configures and supplies its
   SDK client. The library does not provision resources or configure credentials.
 - **Explicit trust boundary.** Authentication, authorisation, store access

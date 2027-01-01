@@ -23,7 +23,7 @@ class DynamoDBSessionInterface(_ServerSessionInterface):
         table_name: str,
         key_prefix: str = "",
     ) -> None:
-        super().__init__(key_prefix=key_prefix)
+        super().__init__(key_prefix=key_prefix, backend="dynamodb")
         self._client = client
         self._table_name = table_name
 

@@ -544,6 +544,65 @@ def test_failed_rotation_cannot_write_authenticated_data_to_old_id(app, interfac
     assert load(interface, app, sid)["value"] == "stored"
 
 
+class SimulatedTimeout(BaseException):
+    """Represent a timeout that does not inherit from Exception."""
+
+
+def test_interrupted_rotation_caught_in_view_cannot_authenticate_old_id(app, interface, monkeypatch):
+    def interrupt(*args):
+        raise SimulatedTimeout()
+
+    monkeypatch.setattr(interface, "_delete", interrupt)
+
+    @app.get("/interrupted-login")
+    def interrupted_login():
+        session["user_id"] = "authenticated"
+        try:
+            interface.regenerate(session)
+        except SimulatedTimeout:
+            return "Try again", 503
+        pytest.fail("rotation should have been interrupted")
+
+    attacker = app.test_client()
+    attacker.get("/set")
+    old = cookie(attacker)
+    victim = app.test_client()
+    victim.set_cookie("session", old)
+    response = victim.get("/interrupted-login")
+    assert response.status_code == 503
+    assert load(interface, app, old) == {"value": "stored"}
+    assert "Set-Cookie" not in response.headers
+
+
+def test_interrupted_save_is_not_retried(app, interface, monkeypatch):
+    client = app.test_client()
+    client.get("/set")
+    sid = cookie(client)
+    current = load(interface, app, sid)
+    current["value"] = "changed"
+    original_update = interface._update
+    interruption = SimulatedTimeout()
+    calls = 0
+
+    def interrupt_once(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise interruption
+        return original_update(*args)
+
+    monkeypatch.setattr(interface, "_update", interrupt_once)
+    with pytest.raises(SimulatedTimeout) as failure:
+        interface.save_session(app, current, Response())
+    assert failure.value is interruption
+
+    response = Response()
+    interface.save_session(app, current, response)
+    assert calls == 1
+    assert "Set-Cookie" not in response.headers
+    assert load(interface, app, sid) == {"value": "stored"}
+
+
 def test_digest_encoding_known_vector(interface):
     # SHA-256 of 43 ASCII zeros, independently encoded as unpadded Base64url.
     assert interface._key("0" * 43) == interface._key_prefix + "uRiyKhWB_t05BYBl8A5qrTW9Vh8gJXFRExod3NIYA94"

@@ -36,6 +36,7 @@ limitations
 sessions
 configuration
 security
+opentelemetry
 ```
 
 ```{toctree}

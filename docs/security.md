@@ -103,6 +103,14 @@ Regeneration revokes only the server-side session identifier, not separate
 authentication tokens. Their lifetime and revocation remain the
 application's responsibility.
 
+## Telemetry
+
+Optional [OpenTelemetry instrumentation](opentelemetry.md) records bounded
+operation metadata only. It does not record identifiers (including hashed
+identifiers), cookies, session data, credentials or exception details.
+Review the configuration of other instrumentation and exporters
+separately, since they may capture sensitive backend requests or errors.
+
 ## Failure behaviour
 
 Backend or serialisation errors propagate to Flask, normally producing an

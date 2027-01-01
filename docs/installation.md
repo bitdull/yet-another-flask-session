@@ -14,7 +14,11 @@ For an alpha release, add `--pre` to the pip command if necessary, or
 
 The core package depends only on Flask. The Redis extra installs redis-py;
 the DynamoDB extra installs boto3. Installing one backend does not install
-the other backend's SDK. Import the corresponding interface:
+the other backend's SDK. The optional `opentelemetry` extra installs the
+OpenTelemetry API, not an SDK. See [OpenTelemetry](opentelemetry.md) for
+setup and telemetry details.
+
+Import the corresponding interface:
 
 ```python
 from yet_another_flask_session.redis import RedisSessionInterface
