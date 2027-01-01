@@ -136,6 +136,49 @@ categories. Suppress automatic exception recording and status descriptions
 so that storage errors cannot expose session data or credentials in the
 library's telemetry.
 
+## KMS encrypted cookie sessions
+
+Redis and DynamoDB require persistent session storage. The KMS interface
+uses envelope encryption for applications that accept client-side session
+semantics but do not want to distribute a long-lived shared secret. A
+separate Flask SessionInterface avoids pretending that the cookie has a
+server-side identifier, revocable record or conditional-write contract.
+KMS generates one AES-256 data key per session; only its wrapped copy is
+sent to the browser. A single envelope avoids mismatches between separate
+cookies. Tagged JSON, unpadded Base64url and Flask's cookie settings remain
+consistent with the rest of the library. No compression is used.
+
+Use HKDF-SHA-256 with a random per-cookie salt to derive a message key from
+the data key before AES-GCM encryption with a fresh random nonce. This
+limits dependence on nonce uniqueness across independent workers using a
+cached data key. Authenticate the format, timestamps, wrapped key, salt
+and cookie name. Supply the configured KMS key identifier on decryption,
+with a non-secret application namespace, key creation time and purpose in
+the encryption context. Do not accept a client-selected KMS key or algorithm.
+
+Cache plaintext data keys locally with a bounded capacity and non-sliding
+expiry. This avoids a network call on cache hits without introducing
+shared storage or sticky routing. A cold worker can recover the key from
+the wrapped copy. Cache only successfully authenticated decryptions, and
+allow caching to be disabled. Limit incoming and outgoing cookie size;
+reject malformed envelopes before calling KMS. Invalid ciphertext is an
+anonymous session, but KMS access or availability failures propagate.
+
+Key rotation, cache retention and session validity are separate lifetimes.
+Rotate after one hour by default, or on clear-and-repopulate and explicit
+regeneration. A read-only rotation preserves the session expiry unless
+Flask ordinarily refreshes it. Check authenticated issuance and expiry
+against the accepted key age and session lifetime, limiting how long a
+retired data key can authenticate a cookie. A still-valid copied cookie
+can nevertheless be replayed after rotation or logout, and concurrent
+responses can restore older contents. Only authoritative server-side
+storage can provide the existing revocation and conditional-write
+guarantees. Do not add a hidden revocation store to a stateless design.
+
+The KMS interface uses the shared optional telemetry operation boundary,
+but reports duration and backend failures rather than counting browser
+cookie changes as confirmed server-side record deletions or rotations.
+
 ## Scope
 
 This is an initial alpha implementation, not a claim of production

@@ -518,3 +518,97 @@ assert current._sid is not None
     assert result.stderr.count("telemetry is disabled") == 1
     assert "private provider configuration" not in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_kms_cookie_telemetry(telemetry, monkeypatch):
+    import boto3
+    from moto import mock_aws
+
+    from yet_another_flask_session.kms import KMSCookieSessionInterface
+
+    exporter, reader, tracer = telemetry
+    with mock_aws():
+        key_service = boto3.client(
+            "kms", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+        )
+        key_id = key_service.create_key()["KeyMetadata"]["Arn"]
+        interface = KMSCookieSessionInterface(
+            key_service, key_id=key_id, application_name="private-application-namespace"
+        )
+        app = Flask(__name__)
+        app.testing = True
+        app.session_interface = interface
+
+        @app.get("/write")
+        def write():
+            session[PRIVATE_KEY] = PRIVATE_VALUE
+            return "ok"
+
+        @app.get("/rotate")
+        def rotate():
+            interface.regenerate(session)
+            return "ok"
+
+        @app.get("/clear")
+        def clear():
+            session.clear()
+            return "ok"
+
+        @app.get("/read")
+        def read():
+            return session.get(PRIVATE_KEY, "missing")
+
+        client = app.test_client()
+        assert client.get("/write").status_code == 200
+        old = client.get_cookie("session").value
+        with tracer.start_as_current_span("application.request"):
+            assert client.get("/read").text == PRIVATE_VALUE
+            assert client.get("/rotate").status_code == 200
+            rotated = client.get_cookie("session").value
+            assert client.get("/clear").status_code == 200
+            client.set_cookie("session", "invalid-cookie")
+            assert client.get("/read").text == "missing"
+
+        def fail(**kwargs):
+            raise ConnectionError("private backend error")
+
+        monkeypatch.setattr(key_service, "generate_data_key", fail)
+        with pytest.raises(ConnectionError):
+            client.get("/write")
+
+        observed = [span for span in exporter.get_finished_spans() if span.instrumentation_scope.name == SCOPE]
+        assert Counter(span.name for span in observed) == {
+            "session.create": 2,
+            "session.load": 4,
+            "session.regenerate": 1,
+            "session.clear": 1,
+        }
+        assert all(span.attributes["yet_another_flask_session.backend"] == "kms" for span in observed)
+        assert any(span.attributes["yet_another_flask_session.outcome"] == "invalid_cookie" for span in observed)
+        failed = observed[-1]
+        assert failed.status.status_code == StatusCode.ERROR
+        assert failed.attributes["yet_another_flask_session.outcome"] == "backend_error"
+
+        # There are no server-side session records to create, delete or
+        # rotate. KMS provides duration, outcome and backend failure metrics.
+        recorded = metrics(reader)
+        assert set(recorded) == {
+            "yet_another_flask_session.operation.duration",
+            "yet_another_flask_session.backend.failures",
+        }
+        assert (
+            sum(point.count for point in recorded["yet_another_flask_session.operation.duration"].data.data_points) == 9
+        )
+        assert total(reader, "yet_another_flask_session.backend.failures") == 1
+        assert_safe_telemetry(
+            exporter,
+            reader,
+            old,
+            rotated,
+            key_id,
+            "private-application-namespace",
+            PRIVATE_KEY,
+            PRIVATE_VALUE,
+            "private backend error",
+        )
+        key_service.close()

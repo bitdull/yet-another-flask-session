@@ -1,5 +1,11 @@
 # Security
 
+The identifier, storage and revocation guarantees on this page apply to
+Redis and DynamoDB. For encrypted client-side sessions, read the distinct
+[AWS KMS security model](kms.md#security-and-failure-behaviour). Cookie
+flags, application-level authorisation and telemetry hygiene apply to all
+interfaces.
+
 ## Session identifiers and data
 
 Each session uses a cryptographically random, opaque 256-bit bearer

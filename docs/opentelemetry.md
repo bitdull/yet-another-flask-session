@@ -80,6 +80,12 @@ already establishes the request context, an additional wrapper is not
 needed. Yet Another Flask Session does not extract or modify incoming
 trace context itself.
 
+For the [KMS cookie interface](kms.md), the same operation span names
+describe opening an encrypted cookie, issuing a new cookie, updating
+or refreshing it, deleting it from the browser, and replacing its data
+key. Regeneration spans cover issuance with a new key, not revocation.
+An invalid or expired cookie has the outcome `invalid_cookie`.
+
 ## Metrics
 
 Metrics are monotonic counters (export temporality is determined by the
@@ -92,8 +98,12 @@ application's SDK/exporter) and a duration histogram:
 | `yet_another_flask_session.identifiers.rotated` | Counter | Confirmed creation of a replacement record after revoking the previous identifier. |
 | `yet_another_flask_session.identifiers.unrecognised` | Counter | Supplied identifiers that are malformed, unknown, expired or revoked. |
 | `yet_another_flask_session.concurrent_writes.rejected` | Counter | Conditional update, refresh or regeneration rejected because the previous record is no longer active. |
-| `yet_another_flask_session.backend.failures` | Counter | Session operations in which a storage call raises or is interrupted. |
+| `yet_another_flask_session.backend.failures` | Counter | Session operations in which a Redis, DynamoDB or KMS call raises or is interrupted. |
 | `yet_another_flask_session.operation.duration` | Histogram | Time spent in each instrumented session operation, measured in seconds. |
+
+The KMS interface reports operation duration and backend failures only.
+It does not increment server-side record creation, deletion, identifier
+rotation, unrecognised identifier or rejected concurrent-write counters.
 
 These are counts of observed operations, not a census of stored sessions.
 An already absent session on clear is a successful no-op, not a confirmed
@@ -126,9 +136,9 @@ bounded attributes:
 
 | Attribute | Values |
 | --- | --- |
-| `yet_another_flask_session.backend` | `redis`, `dynamodb` |
+| `yet_another_flask_session.backend` | `redis`, `dynamodb`, `kms` |
 | `yet_another_flask_session.operation` | `load`, `create`, `update`, `refresh`, `clear`, `regenerate` |
-| `yet_another_flask_session.outcome` | `success`, `invalid_identifier`, `not_found`, `rejected`, `unconfirmed`, `backend_error`, `error` |
+| `yet_another_flask_session.outcome` | `success`, `invalid_identifier`, `invalid_cookie`, `not_found`, `rejected`, `unconfirmed`, `backend_error`, `error` |
 
 An unknown identifier or already missing record is `not_found`; a
 malformed supplied identifier is `invalid_identifier`. A conditional
@@ -151,6 +161,7 @@ not treated as an anonymous or missing session.
 
 The library never records raw or hashed session identifiers, cookie
 values, contents, individual session keys, user identifiers, credentials,
+plaintext or wrapped data keys,
 storage namespaces, or exception messages and stack traces. It does not
 record exception events or attach exception text to span status.
 

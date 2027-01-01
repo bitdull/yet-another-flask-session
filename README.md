@@ -1,7 +1,7 @@
 # Yet Another Flask Session
 
-Server-side Flask sessions backed by Redis or Amazon DynamoDB, using Flask's
-native session interface and its familiar session API.
+Server-side Flask sessions backed by Redis or Amazon DynamoDB, or encrypted
+client-side sessions protected by AWS KMS, using Flask's native session interface.
 
 **[Documentation](https://docs.bitdull.org/yet-another-flask-session/)** ·
 [PyPI](https://pypi.org/project/yet-another-flask-session/) ·
@@ -20,11 +20,12 @@ independent review and validation.
 | --- | --- |
 | Redis | `pip install 'yet-another-flask-session[redis]'` |
 | Amazon DynamoDB | `pip install 'yet-another-flask-session[dynamodb]'` |
+| AWS KMS encrypted cookies | `pip install 'yet-another-flask-session[kms]'` |
 
-For pre-releases, add `--pre` to the pip command if necessary. Either backend
-can be installed without the other backend's SDK. The documentation covers
+For pre-releases, add `--pre` to the pip command if necessary. Each interface has
+its own optional dependencies. The documentation covers
 the [quickstart](docs/quickstart.md), [configuration](docs/configuration.md),
-[Redis](docs/redis.md), [DynamoDB](docs/dynamodb.md),
+[Redis](docs/redis.md), [DynamoDB](docs/dynamodb.md), [AWS KMS](docs/kms.md),
 [security](docs/security.md), and [public API](docs/reference/index.md).
 
 ## Design
@@ -32,20 +33,25 @@ the [quickstart](docs/quickstart.md), [configuration](docs/configuration.md),
 - **Native Flask integration.** Assign a session interface to
   `app.session_interface` and use Flask's `session` object and lifetime
   settings as usual.
-- **Opaque identifiers.** The browser holds a random bearer token. The
+- **Opaque identifiers (Redis and DynamoDB).** The browser holds a random bearer token. The
   session store holds only its SHA-256 digest, encoded as unpadded Base64url,
   and the Tagged JSON session contents.
-- **Shared session semantics.** Both backends implement the same lifecycle.
+- **Shared server-side session semantics.** Redis and DynamoDB implement the same lifecycle.
   Clearing and repopulating a session rotates its identifier. Conditional
   updates prevent revoked sessions from being recreated by stale writes,
   while concurrent active-session modifications use last-write-wins.
+- **Encrypted cookies (AWS KMS).** Per-session data keys, authenticated
+  encryption, and a bounded local key cache avoid persistent storage and a
+  static session secret. Unlike server-side sessions, copied cookies cannot
+  be revoked and concurrent writes cannot be conditionally rejected.
 - **Optional OpenTelemetry.** Install the `opentelemetry` extra to emit
   session lifecycle spans and metrics through the application's configured
   providers. See [OpenTelemetry](docs/opentelemetry.md).
 - **Explicit infrastructure.** Your application configures and supplies its
   SDK client. The library does not provision resources or configure credentials.
-- **Explicit trust boundary.** Authentication, authorisation, store access
-  and data confidentiality remain application responsibilities.
+- **Explicit trust boundary.** Authentication, authorisation and
+  infrastructure access remain application responsibilities. Encryption
+  does not remove bearer-cookie replay risks.
 
 See [WHY.md](WHY.md) for design rationale and
 [Scope and limitations](docs/limitations.md) for deliberate limitations.
@@ -64,8 +70,9 @@ uv run --all-extras pytest
 uv build
 ```
 
-The same acceptance tests run against both backends using fakeredis and Moto,
-or disposable live services:
+The same server-side acceptance tests run against Redis and DynamoDB using
+fakeredis and Moto, or disposable live services. KMS encrypted cookies have
+a separate contract suite using Moto and the real cryptography primitives:
 
 ```shell
 TEST_REDIS_URL=redis://localhost:6379 \

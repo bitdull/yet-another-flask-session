@@ -13,9 +13,11 @@ if TYPE_CHECKING:
     from opentelemetry.metrics import Meter
     from opentelemetry.trace import Span, Tracer
 
-Backend = Literal["redis", "dynamodb"]
+Backend = Literal["redis", "dynamodb", "kms"]
 Operation = Literal["load", "create", "update", "refresh", "clear", "regenerate"]
-Outcome = Literal["success", "invalid_identifier", "not_found", "rejected", "unconfirmed", "backend_error", "error"]
+Outcome = Literal[
+    "success", "invalid_identifier", "invalid_cookie", "not_found", "rejected", "unconfirmed", "backend_error", "error"
+]
 
 _INSTRUMENTATION_SCOPE = "yet_another_flask_session"
 _logger = logging.getLogger(__name__)
@@ -64,7 +66,7 @@ class _Instruments:
         self.backend_failures = meter.create_counter(
             f"{_INSTRUMENTATION_SCOPE}.backend.failures",
             unit="{failure}",
-            description="Session operations where storage raised an exception",
+            description="Session operations where a backend call failed",
         )
         duration_name = f"{_INSTRUMENTATION_SCOPE}.operation.duration"
         # An independently installed older OpenTelemetry API may not support
@@ -104,6 +106,12 @@ class _Instruments:
         if failed:
             attributes["error.type"] = result.outcome
         self.duration.record(duration, attributes)
+        # Cookie sessions have no server-side records or identifiers to count.
+        # Their operations still report duration, outcome and backend failures.
+        if backend == "kms":
+            if result.outcome == "backend_error":
+                self.backend_failures.add(1, attributes)
+            return
         if operation == "create" and result.outcome == "success":
             self.created.add(1, attributes)
             if result.rotated:

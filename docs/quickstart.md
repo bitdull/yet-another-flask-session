@@ -1,8 +1,9 @@
 # Quickstart
 
-Yet Another Flask Session replaces Flask's default cookie-based session
-storage. The browser retains only an opaque session identifier; Flask
-application code continues to use `session` as usual.
+This quickstart covers Redis and DynamoDB server-side sessions. The browser
+retains only an opaque session identifier; Flask application code continues
+to use `session` as usual. For encrypted client-side sessions without a
+persistent store, see the [AWS KMS guide](kms.md).
 
 ## Configure the application
 

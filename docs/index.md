@@ -1,10 +1,11 @@
 # Yet Another Flask Session
 
-**Server-side Flask sessions backed by Redis or Amazon DynamoDB.**
+**Redis and DynamoDB server-side sessions, or AWS KMS encrypted cookies.**
 
 Use Flask's existing `session` object and configuration. The application
-supplies a storage client and assigns a session interface; session contents
-are stored server-side, not in the browser's cookie.
+supplies a client and assigns a session interface. Redis and DynamoDB store
+session contents server-side; AWS KMS supports authenticated, encrypted
+client-side session cookies without a persistent store.
 
 ```{warning}
 Yet Another Flask Session is currently an alpha release. Its public API may
@@ -19,6 +20,7 @@ then choose the guide for your backend.
 | --- | --- |
 | [Redis](redis.md) | `redis` |
 | [Amazon DynamoDB](dynamodb.md) | `dynamodb` |
+| [AWS KMS encrypted cookies](kms.md) | `kms` |
 
 ```{toctree}
 :maxdepth: 2
@@ -41,10 +43,11 @@ opentelemetry
 
 ```{toctree}
 :maxdepth: 2
-:caption: Storage backends
+:caption: Session interfaces
 
 redis
 dynamodb
+kms
 ```
 
 ```{toctree}

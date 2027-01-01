@@ -2,7 +2,7 @@ name: Documentation
 
 on:
   push:
-    branches: ["main", "docs", "dev"]
+    branches: ["main", "docs", "dev", "kms"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:

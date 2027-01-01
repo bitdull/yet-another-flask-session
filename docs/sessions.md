@@ -5,6 +5,10 @@ Yet Another Flask Session implements Flask's
 It retains the usual dictionary-like behaviour, Flask's modification
 tracking and its existing configuration.
 
+This page describes the Redis and DynamoDB lifecycle. The [AWS KMS cookie
+interface](kms.md) uses the same Flask dictionary API, but does not have
+server-side records, revocation or conditional-write guarantees.
+
 ## Reading and writing
 
 Use Flask's `session` object to read, write or remove values:

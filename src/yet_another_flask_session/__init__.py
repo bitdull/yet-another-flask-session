@@ -1,1 +1,1 @@
-"""Yet Another Flask Session: server-side sessions for Flask."""
+"""Yet Another Flask Session: server-side and encrypted cookie sessions for Flask."""

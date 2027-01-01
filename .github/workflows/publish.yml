@@ -96,6 +96,16 @@ jobs:
           uv run --isolated --no-project \
             --with "yet-another-flask-session[dynamodb] @ file://$PWD/$WHEEL" \
             python -c 'import importlib.util as u; from yet_another_flask_session.dynamodb import DynamoDBSessionInterface; assert u.find_spec("redis") is None; assert u.find_spec("opentelemetry") is None'
+      - name: Test KMS-only installation and cookie sessions
+        run: |
+          WHEEL="$(ls dist/*.whl)"
+          uv run --isolated --no-project \
+            --with "yet-another-flask-session[kms] @ file://$PWD/$WHEEL" \
+            python -c 'import importlib.util as u; from yet_another_flask_session.kms import KMSCookieSessionInterface; assert u.find_spec("redis") is None; assert u.find_spec("opentelemetry") is None'
+          uv run --isolated --no-project \
+            --with "yet-another-flask-session[kms] @ file://$PWD/$WHEEL" \
+            --with "pytest>=8" --with "moto[kms]>=5" \
+            python -m pytest -q --noconftest tests/test_kms.py
       - name: Test OpenTelemetry API without its SDK
         run: |
           WHEEL="$(ls dist/*.whl)"
@@ -138,16 +148,16 @@ jobs:
           uv run --isolated --no-project \
             --with "yet-another-flask-session[redis,dynamodb] @ file://$PWD/$WHEEL" \
             --with "pytest>=8" --with "fakeredis>=2" --with "moto[dynamodb]>=5" \
-            python -m pytest -q --ignore=tests/test_telemetry.py
-      - name: Test OpenTelemetry instrumentation against both stores
+            python -m pytest -q --ignore=tests/test_telemetry.py --ignore=tests/test_kms.py
+      - name: Test OpenTelemetry instrumentation
         env:
           TEST_REDIS_URL: redis://127.0.0.1:6379
           TEST_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
         run: |
           WHEEL="$(ls dist/*.whl)"
           uv run --isolated --no-project \
-            --with "yet-another-flask-session[redis,dynamodb,opentelemetry] @ file://$PWD/$WHEEL" \
-            --with "pytest>=8" --with "fakeredis>=2" --with "moto[dynamodb]>=5" \
+            --with "yet-another-flask-session[redis,dynamodb,kms,opentelemetry] @ file://$PWD/$WHEEL" \
+            --with "pytest>=8" --with "fakeredis>=2" --with "moto[dynamodb,kms]>=5" \
             --with "opentelemetry-sdk>=1.46.2" \
             python -m pytest -q tests/test_telemetry.py
       - name: Test supported older OpenTelemetry APIs
@@ -161,8 +171,8 @@ jobs:
           # selecting the package's OpenTelemetry extra.
           for version in 1.20.0 1.29.0; do
             uv run --isolated --no-project \
-              --with "yet-another-flask-session[redis,dynamodb] @ file://$PWD/$WHEEL" \
-              --with "pytest>=8" --with "fakeredis>=2" --with "moto[dynamodb]>=5" \
+              --with "yet-another-flask-session[redis,dynamodb,kms] @ file://$PWD/$WHEEL" \
+              --with "pytest>=8" --with "fakeredis>=2" --with "moto[dynamodb,kms]>=5" \
               --with "opentelemetry-sdk==$version" \
               python -m pytest -q tests/test_telemetry.py
           done
