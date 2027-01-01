@@ -1,0 +1,57 @@
+[project]
+name = "yet-another-flask-session"
+version = "0.1.0a1"
+description = "Yet Another Flask Session: server-side sessions backed by Redis or DynamoDB."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Neil Smith" }]
+classifiers = ["Development Status :: 3 - Alpha", "Framework :: Flask", "Typing :: Typed"]
+dependencies = ["Flask>=3.1"]
+
+[project.optional-dependencies]
+redis = ["redis>=5"]
+dynamodb = ["boto3>=1.35"]
+
+[project.urls]
+Documentation = "https://docs.bitdull.org/yet-another-flask-session/"
+Repository = "https://github.com/bitdull/yet-another-flask-session"
+Issues = "https://github.com/bitdull/yet-another-flask-session/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.11",
+    "mypy>=1.15",
+    "fakeredis>=2",
+    "moto[dynamodb]>=5",
+    "boto3-stubs[dynamodb]>=1.35",
+]
+
+docs = [
+    "sphinx>=9.1,<10",
+    "myst-parser>=4,<6",
+    "furo>=2025.7.19",
+    "fakeredis>=2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.12"
+strict = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B", "C4", "RUF"]
