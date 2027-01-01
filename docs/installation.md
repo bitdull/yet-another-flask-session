@@ -1,6 +1,6 @@
 # Installation
 
-Yet Another Flask Session requires Python 3.12 or later and Flask 3.1 or
+Yet Another Flask Session requires Python 3.12 or later and Flask 3.1.3 or
 later. Install the extra for the storage backend you intend to use.
 
 | Backend | pip | uv |

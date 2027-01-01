@@ -6,8 +6,8 @@ Install the `redis` extra:
 pip install 'yet-another-flask-session[redis]'
 ```
 
-Redis 6.2 or later is required for its `SET EXAT` functionality. Supply a
-synchronous redis-py client. For a production deployment using TLS:
+Redis 6.2 or later is supported. Supply a synchronous redis-py client. For
+a production deployment using TLS:
 
 ```python
 from flask import Flask
@@ -34,7 +34,10 @@ The default prefix is `session:`. The value is UTF-8 Tagged JSON.
 
 Every stored session has a native Redis expiration. Creation and replacement
 use atomic conditional writes with expiration; refresh changes only the
-expiry. No cleanup worker or scheduled maintenance job is required.
+expiry. Redis calculates expiration from the configured lifetime using
+relative expiration; the record does not depend on the application wall
+clock. Permanent-cookie expiration still uses Flask's application clock.
+No cleanup worker or scheduled maintenance job is required.
 
 Redis's shared keyspace makes a different prefix useful for each application
 or environment. A prefix is not a security boundary. Changing it will make
@@ -43,7 +46,7 @@ existing session keys inaccessible.
 ## Availability and security
 
 Use an appropriately secured Redis service and limit client permissions to
-the required keyspace and operations: `GET`, `SET`, `EXPIREAT` and `DEL`.
+the required keyspace and operations: `GET`, `SET`, `EXPIRE` and `DEL`.
 Depending on the client configuration, authentication and connection
 management may need additional permissions.
 

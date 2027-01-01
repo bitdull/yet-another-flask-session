@@ -82,8 +82,10 @@ independent server-side sessions.
 
 ## Rotate an identifier and end a session
 
-Rotate the identifier after an application has successfully authenticated
-a user or changed their privileges. The existing dictionary is retained.
+Flask's usual login pattern clears the session and sets the authenticated
+user. The identifier rotates automatically when a cleared session is
+repopulated. For authentication or privilege changes that retain the
+existing dictionary, explicitly rotate the identifier.
 
 In a real application, rotation belongs inside the successful authentication
 or privilege-change handler. The demonstration below starts a fresh Flask

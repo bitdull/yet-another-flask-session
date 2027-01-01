@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import math
 import re
 import secrets
-import time
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -27,6 +25,11 @@ class _ServerSession(SecureCookieSession):
         self.new = sid is None
         self._sid = sid
         self._save_failed = False
+        self._cleared = False
+
+    def clear(self) -> None:
+        super().clear()
+        self._cleared = True
 
 
 class _ServerSessionInterface(SessionInterface, ABC):
@@ -103,34 +106,42 @@ class _ServerSessionInterface(SessionInterface, ABC):
                 response.vary.add("Cookie")
             return
 
+        # Flask applications commonly clear and repopulate sessions on login
+        # or logout. Rotate rather than saving new data under the old ID.
+        if session._cleared:
+            self.regenerate(session)
+
         if not self.should_set_cookie(app, session):
             return
 
         # The server needs an expiry even for non-permanent browser cookies.
-        lifetime = app.permanent_session_lifetime.total_seconds()
-        if lifetime <= 0:
+        lifetime_seconds = app.permanent_session_lifetime.total_seconds()
+        if lifetime_seconds <= 0:
             raise ValueError("PERMANENT_SESSION_LIFETIME must be positive")
-        # Both stores operate at whole-second resolution. Round up rather than
-        # expiring a session before the configured lifetime has elapsed.
         expires = self.get_expiration_time(app, session)
-        expires_at = math.ceil(expires.timestamp() if expires is not None else time.time() + lifetime)
         sid = session._sid
         if sid is None:
             data = self._serializer.dumps(dict(session)).encode("utf-8")
-            sid = secrets.token_urlsafe(32)
-            if not self._create(self._key(sid), data, expires_at):
-                raise RuntimeError("Session identifier collision")
+            # A conditional failure may be an SDK retry of a successful
+            # create, not a collision. Never reuse the uncertain identifier.
+            for _ in range(2):
+                sid = secrets.token_urlsafe(32)
+                if self._create(self._key(sid), data, lifetime_seconds):
+                    break
+            else:
+                raise RuntimeError("Could not confirm creation of a new session")
         elif session.modified:
             data = self._serializer.dumps(dict(session)).encode("utf-8")
-            if not self._update(self._key(sid), data, expires_at):
+            if not self._update(self._key(sid), data, lifetime_seconds):
                 raise RuntimeError("Session expired or was revoked during the request")
-        elif not self._refresh(self._key(sid), expires_at):
-            # Refresh only the expiry: an unmodified request must not overwrite
-            # another request's newer session contents.
-            raise RuntimeError("Session expired or was revoked during the request")
+        elif not self._refresh(self._key(sid), lifetime_seconds):
+            # No data change is being lost. Do not send a stale cookie or
+            # delete a cookie another concurrent response may have issued.
+            return
 
         session._sid = sid
         session.new = False
+        session._cleared = False
         response.set_cookie(
             name,
             sid,
@@ -147,8 +158,9 @@ class _ServerSessionInterface(SessionInterface, ABC):
     def regenerate(self, session: SessionMixin) -> None:
         """Invalidate the old identifier and save the data under a new one.
 
-        Call at authentication and privilege changes. A new session has no
-        persisted identifier yet and will receive one when it is saved.
+        Call at authentication and privilege changes that do not clear the
+        session. A new session has no persisted identifier yet and will
+        receive one when it is saved.
         """
         if not isinstance(session, _ServerSession):
             raise TypeError("Expected a session created by this interface")
@@ -158,7 +170,7 @@ class _ServerSessionInterface(SessionInterface, ABC):
             return
         try:
             if not self._delete(self._key(session._sid)):
-                raise RuntimeError("Session expired or was revoked during the request")
+                raise RuntimeError("Could not confirm revocation of the previous session")
         except Exception:
             # A failed rotation must not subsequently save newly authenticated
             # data under the old identifier during Flask's error handling.
@@ -173,15 +185,15 @@ class _ServerSessionInterface(SessionInterface, ABC):
         """Return active session data, or None for a missing/expired session."""
 
     @abstractmethod
-    def _create(self, key: str, data: bytes, expires_at: int) -> bool:
+    def _create(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
         """Create only if the key does not already exist."""
 
     @abstractmethod
-    def _update(self, key: str, data: bytes, expires_at: int) -> bool:
+    def _update(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
         """Replace data only while the existing session is active."""
 
     @abstractmethod
-    def _refresh(self, key: str, expires_at: int) -> bool:
+    def _refresh(self, key: str, lifetime_seconds: float) -> bool:
         """Extend only the expiry of an active session."""
 
     @abstractmethod

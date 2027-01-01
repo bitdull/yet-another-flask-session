@@ -48,10 +48,60 @@ as normal.
 
 ## Authentication and revocation
 
-Flask does not know when application authentication or privilege changes
-occur. Call `interface.regenerate(session)` at those points, and leave
-`session.clear()` as the final session operation at logout. For the precise
-behaviour, see [Regeneration and logout](sessions.md#regeneration-and-logout).
+Flask's clear-and-repopulate login pattern rotates the identifier when the
+response is saved. Call `interface.regenerate(session)` at authentication
+and privilege changes that do not clear the session.
+
+At logout, either clear the entire session with `session.clear()` or
+remove the authentication state and explicitly regenerate the identifier.
+Removing individual authentication keys without revocation can leave the
+identifier active, allowing a concurrent request to restore the old
+authenticated state. Adding a flash message after clearing the session
+uses a fresh identifier. For the precise behaviour, see
+[Regeneration and logout](sessions.md#regeneration-and-logout).
+
+### Authentication extensions
+
+Modifying individual session keys alone does not automatically rotate
+the identifier. For example, with
+[Flask-Login](https://flask-login.readthedocs.io/), regenerate after a
+successful login and after logout. In the following examples,
+`interface` is the configured session interface and `user` is a user
+whose credentials have already been verified:
+
+```python
+from flask import session
+from flask_login import login_user, logout_user
+
+# In the login handler:
+if login_user(user):
+    interface.regenerate(session)
+
+# In the logout handler:
+logout_user()
+interface.regenerate(session)
+```
+
+Regeneration preserves the extension's remaining session data, including
+instructions to remove a remember-me cookie. Clearing the session after
+`logout_user()` can discard those instructions.
+
+If using remember-me authentication, also regenerate when Flask-Login
+restores a user from a remember-me cookie. For example, register this
+handler during application setup:
+
+```python
+from flask import session
+from flask_login import user_loaded_from_cookie
+
+@user_loaded_from_cookie.connect_via(app)
+def rotate_remembered_session(sender, user):
+    interface.regenerate(session)
+```
+
+Regeneration revokes only the server-side session identifier, not separate
+authentication tokens. Their lifetime and revocation remain the
+application's responsibility.
 
 ## Failure behaviour
 
@@ -59,12 +109,24 @@ Backend or serialisation errors propagate to Flask, normally producing an
 HTTP 500 response. They are not treated as missing sessions. The library
 does not issue a new session cookie before successful storage and does not
 retry session persistence when Flask finalises its error response after a
-failed save.
+failed save. A conditional failure on creation is retried once using a
+fresh identifier. An SDK retry after a lost reply can report a conditional
+failure even when the original operation succeeded; an unissued record
+expires naturally. An unconfirmed rotation fails closed and may require
+the user to sign in again.
 
 An unsuccessful logout cannot promise revocation until the backend
 confirms it. Expired or revoked session identifiers cannot be recreated by
 later updates conditional on an active record, but revocation does not
-cancel actions already authorised by another in-flight request.
+cancel actions already authorised by another in-flight request. A read-only
+refresh that finds the session revoked or expired does not alter the
+response status or issue a session cookie; backend exceptions propagate.
+
+If the backend fails while opening a session, Flask may invoke a 500
+error handler before a session is available. Keep 500 handlers and their
+templates independent of session data, including indirect access through
+flashed messages or authentication context processors. A static error
+page avoids a second failure.
 
 Backend availability, timeouts, resilience, SDK retries and application
 authorisation remain the application owner's responsibility.

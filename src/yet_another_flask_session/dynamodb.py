@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from typing import TYPE_CHECKING
 
@@ -40,11 +41,11 @@ class DynamoDBSessionInterface(_ServerSessionInterface):
             return None
         return bytes(item["data"]["B"])
 
-    def _create(self, key: str, data: bytes, expires_at: int) -> bool:
+    def _create(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
         try:
             self._client.put_item(
                 TableName=self._table_name,
-                Item=self._item(key, data, expires_at),
+                Item=self._item(key, data, lifetime_seconds),
                 ConditionExpression="attribute_not_exists(session_key)",
             )
         except ClientError as error:
@@ -53,11 +54,11 @@ class DynamoDBSessionInterface(_ServerSessionInterface):
             raise
         return True
 
-    def _update(self, key: str, data: bytes, expires_at: int) -> bool:
+    def _update(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
         try:
             self._client.put_item(
                 TableName=self._table_name,
-                Item=self._item(key, data, expires_at),
+                Item=self._item(key, data, lifetime_seconds),
                 ConditionExpression="expires_at > :now",
                 ExpressionAttributeValues=self._now(),
             )
@@ -67,14 +68,17 @@ class DynamoDBSessionInterface(_ServerSessionInterface):
             raise
         return True
 
-    def _refresh(self, key: str, expires_at: int) -> bool:
+    def _refresh(self, key: str, lifetime_seconds: float) -> bool:
         try:
             self._client.update_item(
                 TableName=self._table_name,
                 Key=self._primary_key(key),
                 UpdateExpression="SET expires_at = :expires",
                 ConditionExpression="expires_at > :now",
-                ExpressionAttributeValues={**self._now(), ":expires": {"N": str(expires_at)}},
+                ExpressionAttributeValues={
+                    **self._now(),
+                    ":expires": {"N": str(math.ceil(time.time() + lifetime_seconds))},
+                },
             )
         except ClientError as error:
             if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
@@ -104,9 +108,9 @@ class DynamoDBSessionInterface(_ServerSessionInterface):
     def _now() -> dict[str, AttributeValueTypeDef]:
         return {":now": {"N": str(int(time.time()))}}
 
-    def _item(self, key: str, data: bytes, expires_at: int) -> dict[str, AttributeValueTypeDef]:
+    def _item(self, key: str, data: bytes, lifetime_seconds: float) -> dict[str, AttributeValueTypeDef]:
         return {
             **self._primary_key(key),
             "data": {"B": data},
-            "expires_at": {"N": str(expires_at)},
+            "expires_at": {"N": str(math.ceil(time.time() + lifetime_seconds))},
         }

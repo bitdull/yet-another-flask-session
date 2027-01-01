@@ -5,7 +5,7 @@ session storage. It implements the same session behaviour with Redis and
 DynamoDB, but is deliberately not a general-purpose authentication system
 or storage framework.
 
-- Python 3.12+ and Flask 3.1+ are supported. Only synchronous backend
+- Python 3.12+ and Flask 3.1.3+ are supported. Only synchronous backend
   clients are supported.
 - Redis 6.2+ and DynamoDB with the documented table schema are supported.
   Provisioning, credentials and SDK configuration belong to the application.

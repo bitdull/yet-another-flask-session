@@ -1,12 +1,11 @@
 import base64
 import hashlib
 import re
-import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-from flask import Flask, Response, session
+from flask import Flask, Response, flash, get_flashed_messages, session
 
 
 @pytest.fixture
@@ -35,6 +34,30 @@ def app(interface):
     def clear():
         session.clear()
         return "ok"
+
+    @app.get("/login")
+    def login():
+        session.clear()
+        session["user_id"] = "authenticated"
+        return "ok"
+
+    @app.get("/logout-with-flash")
+    def logout_with_flash():
+        session.clear()
+        flash("Logged out")
+        return "ok"
+
+    @app.get("/messages")
+    def messages():
+        return ", ".join(get_flashed_messages())
+
+    @app.get("/contains")
+    def contains():
+        return str("value" in session)
+
+    @app.get("/length")
+    def length():
+        return str(len(session))
 
     @app.get("/rotate")
     def rotate():
@@ -114,16 +137,15 @@ def test_permanent_refresh_and_disabled_refresh(app, interface, monkeypatch):
     refresh = interface._refresh
     refreshed = []
 
-    def record_refresh(key, expires_at):
-        refreshed.append((key, expires_at))
-        return refresh(key, expires_at)
+    def record_refresh(key, lifetime_seconds):
+        refreshed.append((key, lifetime_seconds))
+        return refresh(key, lifetime_seconds)
 
     monkeypatch.setattr(interface, "_refresh", record_refresh)
     response = client.get("/unused")
     assert cookie(client) == sid
     assert "Set-Cookie" in response.headers
-    assert len(refreshed) == 1
-    assert int(time.time()) < refreshed[0][1] <= int(time.time()) + 601
+    assert refreshed == [(key(interface, sid), 600)]
     app.config["SESSION_REFRESH_EACH_REQUEST"] = False
     response = client.get("/unused")
     assert "Set-Cookie" not in response.headers
@@ -181,6 +203,85 @@ def test_logout_invalidates_old_identifier(app, interface):
     assert attacker.get("/get").text == "missing"
 
 
+def test_clear_and_repopulate_rotates_identifier(app, interface):
+    attacker = app.test_client()
+    attacker.get("/set")
+    old = cookie(attacker)
+
+    victim = app.test_client()
+    victim.set_cookie("session", old)
+    assert victim.get("/login").status_code == 200
+    new = cookie(victim)
+    assert new != old
+    assert load(interface, app, new) == {"user_id": "authenticated"}
+    assert load(interface, app, old) == {}
+    assert interface._load(key(interface, old)) is None
+
+
+def test_logout_with_flash_invalidates_old_identifier(app, interface):
+    client = app.test_client()
+    client.get("/login")
+    old = cookie(client)
+    stale = load(interface, app, old)
+    stale["value"] = "stale"
+
+    assert client.get("/logout-with-flash").status_code == 200
+    new = cookie(client)
+    assert new != old
+    assert "user_id" not in load(interface, app, new)
+    assert client.get("/messages").text == "Logged out"
+
+    with pytest.raises(RuntimeError, match="expired or was revoked"):
+        interface.save_session(app, stale, Response())
+    assert interface._load(key(interface, old)) is None
+
+
+def test_stale_clear_and_repopulate_cannot_restore_session(app, interface):
+    client = app.test_client()
+    client.get("/login")
+    old = cookie(client)
+    stale = load(interface, app, old)
+    stale.clear()
+    stale["user_id"] = "authenticated"
+    client.get("/clear")
+
+    response = Response()
+    with pytest.raises(RuntimeError, match="Could not confirm revocation"):
+        interface.save_session(app, stale, response)
+    assert "Set-Cookie" not in response.headers
+    assert interface._load(key(interface, old)) is None
+
+
+def test_clear_and_explicit_regenerate_only_revokes_once(app, interface, monkeypatch):
+    client = app.test_client()
+    client.get("/set")
+    old = cookie(client)
+    delete = interface._delete
+    deleted = []
+
+    def record_delete(key):
+        deleted.append(key)
+        return delete(key)
+
+    monkeypatch.setattr(interface, "_delete", record_delete)
+    with client.session_transaction() as current:
+        current.clear()
+        current["user_id"] = "authenticated"
+        interface.regenerate(current)
+    assert cookie(client) != old
+    assert deleted == [key(interface, old)]
+    assert load(interface, app, cookie(client)) == {"user_id": "authenticated"}
+
+
+@pytest.mark.parametrize("route", ["/contains", "/length"])
+def test_read_only_key_access_varies_by_cookie(app, route):
+    client = app.test_client()
+    client.get("/set")
+    response = client.get(route)
+    assert "Cookie" in response.vary
+    assert "Set-Cookie" not in response.headers
+
+
 def test_regenerate_preserves_data_and_revokes_old_id(app, interface):
     client = app.test_client()
     client.get("/set")
@@ -233,15 +334,52 @@ def test_unmodified_refresh_does_not_overwrite_newer_data(app, interface):
     assert load(interface, app, sid)["value"] == "newer"
 
 
-def test_stale_refresh_cannot_resurrect(app, interface):
+@pytest.mark.parametrize("revoke", ["delete", "expire", "rotate"])
+def test_stale_refresh_cannot_resurrect(app, interface, expire, revoke):
     client = app.test_client()
     client.get("/permanent")
     sid = cookie(client)
     stale = load(interface, app, sid)
-    client.get("/clear")
-    with pytest.raises(RuntimeError, match="expired or was revoked"):
-        interface.save_session(app, stale, Response())
+    if revoke == "expire":
+        expire(key(interface, sid))
+    else:
+        client.get("/rotate" if revoke == "rotate" else "/clear")
+    response = Response("ok")
+    interface.save_session(app, stale, response)
+    assert response.status_code == 200
+    assert "Set-Cookie" not in response.headers
     assert interface._load(key(interface, sid)) is None
+
+
+def test_revoked_read_only_request_returns_its_response(app, interface, monkeypatch):
+    client = app.test_client()
+    client.get("/permanent")
+    old = cookie(client)
+    refresh = interface._refresh
+
+    def revoke_then_refresh(key, lifetime):
+        assert interface._delete(key)
+        return refresh(key, lifetime)
+
+    monkeypatch.setattr(interface, "_refresh", revoke_then_refresh)
+    response = client.get("/get")
+    assert response.status_code == 200
+    assert response.text == "stored"
+    assert "Set-Cookie" not in response.headers
+    assert "Cookie" in response.vary
+    assert interface._load(key(interface, old)) is None
+
+
+def test_read_only_refresh_backend_failure_propagates(app, interface, monkeypatch):
+    client = app.test_client()
+    client.get("/permanent")
+
+    def fail(*args):
+        raise ConnectionError("backend unavailable")
+
+    monkeypatch.setattr(interface, "_refresh", fail)
+    with pytest.raises(ConnectionError, match="backend unavailable"):
+        client.get("/get")
 
 
 def test_stale_rotation_cannot_restore_session(app, interface):
@@ -251,12 +389,74 @@ def test_stale_rotation_cannot_restore_session(app, interface):
     stale = load(interface, app, sid)
     stale["value"] = "authenticated"
     client.get("/clear")
-    with pytest.raises(RuntimeError, match="expired or was revoked"):
+    with pytest.raises(RuntimeError, match="Could not confirm revocation"):
         interface.regenerate(stale)
     response = Response()
     interface.save_session(app, stale, response)
     assert "Set-Cookie" not in response.headers
     assert interface._load(key(interface, sid)) is None
+
+
+def test_uncertain_rotation_does_not_create_new_session(app, interface, monkeypatch):
+    client = app.test_client()
+    client.get("/set")
+    old = cookie(client)
+    delete = interface._delete
+
+    def delete_with_retry(key):
+        assert delete(key)
+        # The original delete succeeded, but its SDK retry sees no record.
+        return delete(key)
+
+    def unexpected_create(*args):
+        pytest.fail("rotation must not proceed without confirmed deletion")
+
+    monkeypatch.setattr(interface, "_delete", delete_with_retry)
+    monkeypatch.setattr(interface, "_create", unexpected_create)
+    app.testing = False
+    response = client.get("/login")
+    assert response.status_code == 500
+    assert "Set-Cookie" not in response.headers
+    assert interface._load(key(interface, old)) is None
+
+
+def test_create_retries_once_with_new_identifier_after_uncertain_write(app, interface, monkeypatch, remaining_lifetime):
+    create = interface._create
+    attempted = []
+
+    def create_with_retry(key, data, lifetime):
+        attempted.append(key)
+        assert create(key, data, lifetime)
+        if len(attempted) == 1:
+            # The store applied the write, but an SDK retry sees the existing key.
+            return create(key, data, lifetime)
+        return True
+
+    monkeypatch.setattr(interface, "_create", create_with_retry)
+    client = app.test_client()
+    assert client.get("/set").status_code == 200
+    assert len(attempted) == 2
+    assert attempted[0] != attempted[1]
+    assert key(interface, cookie(client)) == attempted[1]
+    assert interface._load(attempted[0]) is not None
+    assert 590 <= remaining_lifetime(attempted[0]) <= 601
+    assert client.get("/get").text == "stored"
+
+
+def test_create_retry_is_bounded(app, interface, monkeypatch):
+    attempted = []
+
+    def reject(key, data, lifetime):
+        attempted.append(key)
+        return False
+
+    monkeypatch.setattr(interface, "_create", reject)
+    app.testing = False
+    response = app.test_client().get("/set")
+    assert response.status_code == 500
+    assert "Set-Cookie" not in response.headers
+    assert len(attempted) == 2
+    assert attempted[0] != attempted[1]
 
 
 def test_backend_read_failure_is_not_anonymous_session(app, interface, monkeypatch):
@@ -291,7 +491,7 @@ def test_corrupt_session_fails_closed(app, interface):
     client = app.test_client()
     client.get("/set")
     sid = cookie(client)
-    interface._update(key(interface, sid), b"not json", int(time.time()) + 60)
+    interface._update(key(interface, sid), b"not json", 60)
     with pytest.raises(ValueError, match="Invalid stored session"):
         client.get("/get")
 
@@ -347,3 +547,31 @@ def test_failed_rotation_cannot_write_authenticated_data_to_old_id(app, interfac
 def test_digest_encoding_known_vector(interface):
     # SHA-256 of 43 ASCII zeros, independently encoded as unpadded Base64url.
     assert interface._key("0" * 43) == interface._key_prefix + "uRiyKhWB_t05BYBl8A5qrTW9Vh8gJXFRExod3NIYA94"
+
+
+def test_redis_expiry_is_independent_of_application_cookie_clock(redis_interface, monkeypatch):
+    app = Flask(__name__)
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=10)
+    monkeypatch.setattr(
+        redis_interface,
+        "get_expiration_time",
+        lambda app, session: datetime.now(UTC) - timedelta(minutes=5),
+    )
+    current = redis_interface.open_session(app, app.request_class.from_values())
+    current.permanent = True
+    current["value"] = "stored"
+    redis_interface.save_session(app, current, Response())
+    sid = current._sid
+    stored_key = key(redis_interface, sid)
+    assert 595 <= redis_interface._client.ttl(stored_key) <= 600
+
+    current = load(redis_interface, app, sid)
+    assert current["value"] == "stored"
+    current["value"] = "updated"
+    redis_interface.save_session(app, current, Response())
+    assert 595 <= redis_interface._client.ttl(stored_key) <= 600
+
+    current = load(redis_interface, app, sid)
+    assert current["value"] == "updated"
+    redis_interface.save_session(app, current, Response())
+    assert 595 <= redis_interface._client.ttl(stored_key) <= 600

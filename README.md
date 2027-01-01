@@ -7,7 +7,7 @@ native session interface and its familiar session API.
 [PyPI](https://pypi.org/project/yet-another-flask-session/) ·
 [Design rationale](WHY.md)
 
-Yet Another Flask Session requires Python 3.12 or later and Flask 3.1 or later.
+Yet Another Flask Session requires Python 3.12 or later and Flask 3.1.3 or later.
 It is independent of the Flask-Session project.
 
 **Alpha release (`0.1.0a1`):** The library is under active development.
@@ -36,8 +36,9 @@ the [quickstart](docs/quickstart.md), [configuration](docs/configuration.md),
   session store holds only its SHA-256 digest, encoded as unpadded Base64url,
   and the Tagged JSON session contents.
 - **Shared session semantics.** Both backends implement the same lifecycle.
-  Conditional updates prevent revoked sessions from being recreated by stale
-  writes, while concurrent active-session modifications use last-write-wins.
+  Clearing and repopulating a session rotates its identifier. Conditional
+  updates prevent revoked sessions from being recreated by stale writes,
+  while concurrent active-session modifications use last-write-wins.
 - **Explicit infrastructure.** Your application configures and supplies its
   SDK client. The library does not provision resources or configure credentials.
 - **Explicit trust boundary.** Authentication, authorisation, store access

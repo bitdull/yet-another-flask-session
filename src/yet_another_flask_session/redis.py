@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from redis import Redis
 
 from ._session import _ServerSessionInterface
@@ -23,15 +25,15 @@ class RedisSessionInterface(_ServerSessionInterface):
             raise TypeError("Expected Redis session data to be bytes or text")
         return data
 
-    def _create(self, key: str, data: bytes, expires_at: int) -> bool:
-        return bool(self._client.set(key, data, nx=True, exat=expires_at))
+    def _create(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
+        return bool(self._client.set(key, data, nx=True, ex=math.ceil(lifetime_seconds)))
 
-    def _update(self, key: str, data: bytes, expires_at: int) -> bool:
+    def _update(self, key: str, data: bytes, lifetime_seconds: float) -> bool:
         # XX prevents a request from resurrecting an expired/deleted key.
-        return bool(self._client.set(key, data, xx=True, exat=expires_at))
+        return bool(self._client.set(key, data, xx=True, ex=math.ceil(lifetime_seconds)))
 
-    def _refresh(self, key: str, expires_at: int) -> bool:
-        return bool(self._client.expireat(key, expires_at))
+    def _refresh(self, key: str, lifetime_seconds: float) -> bool:
+        return bool(self._client.expire(key, math.ceil(lifetime_seconds)))
 
     def _delete(self, key: str) -> bool:
         return bool(self._client.delete(key))
